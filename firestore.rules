@@ -1,0 +1,166 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userExists() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function belongsToHostel(hostelId) {
+      return userExists() && userData().hostelId == hostelId;
+    }
+
+    function isWardenOf(hostelId) {
+      return userExists() && userData().role == 'warden' && userData().hostelId == hostelId;
+    }
+
+    function isStudentOf(hostelId) {
+      return userExists() && userData().role == 'student' && userData().hostelId == hostelId;
+    }
+
+    match /users/{uid} {
+      allow read: if isSignedIn() && (
+        request.auth.uid == uid ||
+        isWardenOf(resource.data.hostelId)
+      );
+
+      // Students can only create a student account; wardens can only create their account
+      // alongside a hostel where they are set as ownerUid.
+      allow create: if isSignedIn() && request.auth.uid == uid && (
+        (request.resource.data.role == 'student' &&
+          exists(/databases/$(database)/documents/hostels/$(request.resource.data.hostelId))) ||
+        (request.resource.data.role == 'warden' &&
+          getAfter(/databases/$(database)/documents/hostels/$(request.resource.data.hostelId)).data.ownerUid == request.auth.uid)
+      );
+
+      allow update: if isSignedIn() && (
+        (request.auth.uid == uid &&
+          request.resource.data.role == resource.data.role &&
+          request.resource.data.hostelId == resource.data.hostelId) ||
+        (isWardenOf(resource.data.hostelId) &&
+          request.resource.data.role == resource.data.role &&
+          request.resource.data.hostelId == resource.data.hostelId)
+      );
+
+      allow delete: if false;
+    }
+
+    match /hostels/{hostelId} {
+      allow read: if belongsToHostel(hostelId);
+      allow create: if isSignedIn() && request.resource.data.ownerUid == request.auth.uid;
+      allow update: if isWardenOf(hostelId);
+      allow delete: if false;
+    }
+
+    // Public-to-authenticated lookup by exact invite code only (used during student signup)
+    match /invitations/{inviteCode} {
+      allow get: if isSignedIn();
+      allow list: if isWardenOf(resource.data.hostelId);
+      allow create: if isWardenOf(request.resource.data.hostelId);
+      allow update, delete: if isWardenOf(resource.data.hostelId);
+    }
+
+    match /students/{studentId} {
+      allow read: if isWardenOf(resource.data.hostelId) ||
+        (isStudentOf(resource.data.hostelId) && resource.data.userId == request.auth.uid);
+
+      allow create: if isWardenOf(request.resource.data.hostelId) ||
+        (isStudentOf(request.resource.data.hostelId) && request.resource.data.userId == request.auth.uid);
+
+      // Students may update only permitted personal/contact fields; room, fee, status stay locked
+      allow update: if isWardenOf(resource.data.hostelId) || (
+        isStudentOf(resource.data.hostelId) &&
+        resource.data.userId == request.auth.uid &&
+        request.resource.data.hostelId == resource.data.hostelId &&
+        request.resource.data.userId == resource.data.userId &&
+        request.resource.data.registrationNumber == resource.data.registrationNumber &&
+        request.resource.data.roomId == resource.data.roomId &&
+        request.resource.data.roomNumber == resource.data.roomNumber &&
+        request.resource.data.bedNumber == resource.data.bedNumber &&
+        request.resource.data.monthlyFee == resource.data.monthlyFee &&
+        request.resource.data.accountStatus == resource.data.accountStatus
+      );
+
+      allow delete: if isWardenOf(resource.data.hostelId);
+    }
+
+    match /rooms/{roomId} {
+      allow read: if belongsToHostel(resource.data.hostelId);
+      allow create: if isWardenOf(request.resource.data.hostelId);
+      allow update, delete: if isWardenOf(resource.data.hostelId);
+    }
+
+    match /feeRecords/{feeId} {
+      allow read: if isWardenOf(resource.data.hostelId) ||
+        (isStudentOf(resource.data.hostelId) && resource.data.userId == request.auth.uid);
+      allow create: if isWardenOf(request.resource.data.hostelId);
+      allow update, delete: if isWardenOf(resource.data.hostelId);
+    }
+
+    match /payments/{paymentId} {
+      allow read: if isWardenOf(resource.data.hostelId) ||
+        (isStudentOf(resource.data.hostelId) && resource.data.userId == request.auth.uid);
+      allow create: if isWardenOf(request.resource.data.hostelId) || (
+        isStudentOf(request.resource.data.hostelId) &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.verificationStatus == 'pending'
+      );
+      allow update, delete: if isWardenOf(resource.data.hostelId);
+    }
+
+    match /complaints/{complaintId} {
+      allow read: if isWardenOf(resource.data.hostelId) ||
+        (isStudentOf(resource.data.hostelId) && resource.data.userId == request.auth.uid);
+      allow create: if isWardenOf(request.resource.data.hostelId) || (
+        isStudentOf(request.resource.data.hostelId) &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.status == 'Submitted'
+      );
+      allow update: if isWardenOf(resource.data.hostelId) || (
+        isStudentOf(resource.data.hostelId) &&
+        resource.data.userId == request.auth.uid &&
+        resource.data.status == 'Resolved' &&
+        request.resource.data.status == 'Reopened'
+      );
+      allow delete: if isWardenOf(resource.data.hostelId);
+    }
+
+    match /announcements/{announcementId} {
+      allow read: if belongsToHostel(resource.data.hostelId);
+      allow create: if isWardenOf(request.resource.data.hostelId);
+      allow update, delete: if isWardenOf(resource.data.hostelId);
+    }
+
+    match /notifications/{notifId} {
+      allow read: if belongsToHostel(resource.data.hostelId) && (
+        resource.data.recipientUid == request.auth.uid ||
+        (isWardenOf(resource.data.hostelId) && resource.data.recipientRole == 'warden')
+      );
+      allow create: if belongsToHostel(request.resource.data.hostelId);
+      allow update: if belongsToHostel(resource.data.hostelId) && (
+        resource.data.recipientUid == request.auth.uid ||
+        isWardenOf(resource.data.hostelId)
+      );
+      allow delete: if isWardenOf(resource.data.hostelId);
+    }
+
+    match /reminderLogs/{logId} {
+      allow read: if isWardenOf(resource.data.hostelId);
+      allow create: if isWardenOf(request.resource.data.hostelId);
+      allow update, delete: if isWardenOf(resource.data.hostelId);
+    }
+
+    match /activityLogs/{logId} {
+      allow read: if isWardenOf(resource.data.hostelId);
+      allow create: if belongsToHostel(request.resource.data.hostelId);
+      allow update, delete: if isWardenOf(resource.data.hostelId);
+    }
+  }
+}

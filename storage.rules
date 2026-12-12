@@ -1,0 +1,21 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isImageOrPdf() {
+      return request.resource.size < 8 * 1024 * 1024 && (
+        request.resource.contentType.matches('image/.*') ||
+        request.resource.contentType == 'application/pdf'
+      );
+    }
+
+    match /hostels/{hostelId}/{folder}/{allPaths=**} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn() && isImageOrPdf() &&
+        folder in ['avatars', 'receipts', 'complaints', 'announcements'];
+    }
+  }
+}
